@@ -1,5 +1,6 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import type { Movie, MovieDetails, Genre, ProductionCompany } from "../types"
+import { fetchMovieDetails } from "../services/tmdb-api"
 import FavoriteButton from "./FavoriteButton"
 import CloseButton from "./CloseButton"
 import Spinner from "./Spinner"
@@ -17,15 +18,20 @@ const formatCurrency = (amount: number | undefined): string => {
   return currencyFormatter.format(amount);
 };
 
+type MovieDetailsSource = Movie | { id: number; posterUrl: string | null };
+
 interface MovieDetailsModalProps {
-  movie: Movie;
-  details: MovieDetails | null;
-  detailsLoading: boolean;
-  detailsError: string | null;
+  movie: MovieDetailsSource;
   onClose: () => void;
 }
 
-const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClose }: MovieDetailsModalProps) => {
+interface MovieDetailsContentProps extends MovieDetailsModalProps {
+  details: MovieDetails | null;
+  detailsLoading: boolean;
+  detailsError: string | null;
+}
+
+const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onClose }: MovieDetailsContentProps) => {
   const [imgNatural, setImgNatural] = useState<{ w: number; h: number } | null>(null);
 
   const [isPortrait, setIsPortrait] = useState(
@@ -41,7 +47,7 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
   // ========== LOADING STATE ==========
   if (detailsLoading) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm" onClick={onClose} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }} aria-label="Close modal">
+      <div className="fixed inset-0 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm" onClick={onClose}>
         <div className="bg-dark-100 p-8 rounded-2xl border border-white/10" onClick={(e) => e.stopPropagation()}>
           <Spinner />
         </div>
@@ -49,26 +55,28 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
     );
   }
 
-  // ========== ERROR / NO DATA STATE — show what we have from basic movie ==========
-  if (detailsError || !details) {
-    const fallbackPoster = movie.poster_path
-      ? `https://image.tmdb.org/t/p/w500/${movie.poster_path}`
-      : `${import.meta.env.BASE_URL}No-Poster.png`;
+  const catalogMovie = "title" in movie ? movie : null;
+  const previewPoster = "posterUrl" in movie
+    ? movie.posterUrl
+    : movie.poster_path && `https://image.tmdb.org/t/p/w500${movie.poster_path}`;
 
-    const fallbackYear = movie.release_date ? movie.release_date.split("-")[0] : "N/A";
-    const fallbackRating = movie.vote_average ? movie.vote_average.toFixed(1) : "N/A";
-    const fallbackLang = movie.original_language
-      ? languageFormatter.of(movie.original_language)
+  // ========== ERROR / NO DATA STATE — show available preview data ==========
+  if (detailsError || !details) {
+    const fallbackPoster = previewPoster || `${import.meta.env.BASE_URL}No-Poster.png`;
+    const fallbackYear = catalogMovie?.release_date ? catalogMovie.release_date.split("-")[0] : "N/A";
+    const fallbackRating = catalogMovie?.vote_average ? catalogMovie.vote_average.toFixed(1) : "N/A";
+    const fallbackLang = catalogMovie?.original_language
+      ? languageFormatter.of(catalogMovie.original_language)
       : "N/A";
 
     return (
-      <div className="fixed inset-0 z-40 flex items-center justify-center sm:pt-6 p-4 bg-black/70 backdrop-blur-sm" onClick={onClose} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }} aria-label="Close modal">
+      <div className="fixed inset-0 flex items-center justify-center sm:pt-6 p-4 bg-black/70 backdrop-blur-sm" onClick={onClose}>
         <div className="relative w-full max-w-md p-8 rounded-2xl bg-dark-100 border border-white/10 shadow-2xl text-center" onClick={(e) => e.stopPropagation()}>
           <CloseButton onClick={onClose} />
 
           <div className="flex flex-col items-center gap-4">
-            <img src={fallbackPoster} alt={movie.title || "No poster"} className="w-32 h-48 rounded-xl object-cover shadow-lg border border-white/10" />
-            <h3 className="text-white font-bold text-xl">{movie.title}</h3>
+            <img src={fallbackPoster} alt={catalogMovie?.title || "Movie poster"} className="w-32 h-48 rounded-xl object-cover shadow-lg border border-white/10" />
+            <h3 className="text-white font-bold text-xl">{catalogMovie?.title ?? "Movie details"}</h3>
             {detailsError && (
               <p className="text-red-400 text-xs bg-red-400/10 px-3 py-1 rounded-full">{detailsError}</p>
             )}
@@ -94,6 +102,7 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
   const {
     id,
     title,
+    poster_path,
     backdrop_path,
     vote_average,
     release_date,
@@ -107,15 +116,18 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
     production_companies,
   } = details;
 
-  const backdropUrl = backdrop_path
-    ? `https://image.tmdb.org/t/p/w1280/${backdrop_path}`
-    : null;
-
-  const posterFallbackUrl = movie.poster_path
-    ? `https://image.tmdb.org/t/p/w500/${movie.poster_path}`
-    : null;
-
-  const modalBgUrl = backdropUrl ?? posterFallbackUrl;
+  const modalBgUrl = backdrop_path
+    ? `https://image.tmdb.org/t/p/w1280${backdrop_path}`
+    : previewPoster || (poster_path && `https://image.tmdb.org/t/p/w500${poster_path}`);
+  const favoriteMovie: Movie = catalogMovie ?? {
+    id,
+    title,
+    poster_path,
+    vote_average,
+    release_date,
+    original_language,
+    overview: overview ?? undefined,
+  };
 
   const year = release_date ? release_date.split("-")[0] : "N/A";
   const rating = vote_average ? vote_average.toFixed(1) : "N/A";
@@ -158,7 +170,7 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center sm:mt-8 p-3 sm:p-6 bg-black/70 backdrop-blur-sm overflow-y-auto" onClick={onClose} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }} aria-label="Close modal">
+    <div className="fixed inset-0 flex items-center justify-center sm:mt-8 p-3 sm:p-6 bg-black/70 backdrop-blur-sm overflow-y-auto" onClick={onClose}>
       <div
         className="relative w-full rounded-2xl overflow-hidden border border-white/10 shadow-2xl"
         style={modalStyle}
@@ -189,7 +201,7 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
             <h2 className="text-3xl sm:text-4xl font-bold text-white leading-tight drop-shadow-lg flex items-center gap-3 flex-wrap">
               <span>{title}</span>
               <FavoriteButton
-                movie={movie}
+                movie={favoriteMovie}
                 variant="modal"
                 className="opacity-100 transition-all duration-200 flex-shrink-0 text-lg"
               />
@@ -259,5 +271,58 @@ const MovieDetailsModal = ({ movie, details, detailsLoading, detailsError, onClo
   );
 };
 
+const MovieDetailsModal = ({ movie, onClose }: MovieDetailsModalProps) => {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const [result, setResult] = useState<{ details: MovieDetails; error?: never } | { details?: never; error: string } | null>(null);
+  const movieId = movie.id;
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const trigger = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetchMovieDetails(movieId).then(
+      (details) => {
+        if (active) setResult({ details });
+      },
+      (error: unknown) => {
+        if (active) setResult({ error: error instanceof Error ? error.message : "An unknown error occurred" });
+      },
+    );
+    return () => { active = false; };
+  }, [movieId]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-label="Movie details"
+      className="fixed inset-0 m-0 size-full max-h-none max-w-none overflow-hidden bg-transparent p-0 text-inherit backdrop:bg-transparent"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <MovieDetailsContent
+        movie={movie}
+        details={result?.details ?? null}
+        detailsLoading={result === null}
+        detailsError={result?.error ?? null}
+        onClose={onClose}
+      />
+    </dialog>
+  );
+};
 
 export default MovieDetailsModal;

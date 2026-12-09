@@ -55,7 +55,7 @@
 
 @layer components {
   .pattern {
-    @apply bg-hero-pattern w-full h-screen bg-center bg-cover absolute z-0;
+    @apply pointer-events-none bg-hero-pattern w-full h-screen bg-center bg-cover absolute z-0;
   }
 
   .wrapper {
@@ -73,7 +73,7 @@
       @apply min-w-[230px] flex flex-row items-center;
     }
 
-    & ul li p {
+    & .trending-rank {
       @apply fancy-text mt-[22px] text-nowrap;
     }
 

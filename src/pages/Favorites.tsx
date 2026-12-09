@@ -1,5 +1,6 @@
 import { useMovieContext } from "../contexts/MovieContext";
 import MovieCard from "../components/MovieCard";
+import { getMediaKey } from "../types";
 
 function Favorites() {
   const { favorites } = useMovieContext();
@@ -12,13 +13,7 @@ function Favorites() {
           <div className="all-movies favorites">
             <h2 className="mt-9">Your Favorites</h2>
             <ul>
-              {favorites.map(
-                (
-                  movie // () => () способ "немедленного возвращения" при котором не нужен return и чище код
-                ) => (
-                  <MovieCard key={movie.id} movie={movie} /> // Нужен уникальный ключ для каждого элемента .id
-                )
-              )}
+              {favorites.map((movie) => <MovieCard key={getMediaKey(movie)} movie={movie} />)}
             </ul>
           </div>
         </div>
@@ -31,8 +26,8 @@ function Favorites() {
       <div className="pattern"></div>
       <div className="wrapper">
         <div className="all-movies favorites-empty">
-          <h2>No Favorites Movies yet</h2>
-          <p>Start adding movies to your favorites and they will appear here!</p>
+          <h2>No favorites yet</h2>
+          <p>Movies and TV series you add to favorites will appear here.</p>
         </div>
       </div>
     </div>

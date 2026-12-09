@@ -5,7 +5,9 @@ const posterBase = "https://image.tmdb.org/t/p/w500/";
 const posterFile = /^[a-z0-9_-]+\.(?:jpg|jpeg|png|webp)$/i;
 const day = 24 * 60 * 60 * 1000;
 
-function publicMovie(row, id, count) {
+const mediaType = (row) => row.media_type === "tv" ? "tv" : "movie";
+
+function publicTitle(row, id, count) {
   const url = row.poster_url;
   const file = typeof url === "string" && url.startsWith(posterBase)
     ? url.slice(posterBase.length).replace(/^\/+/, "")
@@ -14,59 +16,72 @@ function publicMovie(row, id, count) {
   return {
     $id: id,
     movie_id: row.movie_id,
+    media_type: mediaType(row),
     count,
     poster_url: posterFile.test(file) ? `${posterBase}${file}` : null,
   };
 }
 
-export async function getTrends(db, { metrics, logs }, period, now) {
+export async function getTrends(db, { metrics, logs }, period, now, includeSeries) {
+  const mediaQueries = includeSeries ? [] : [
+    Query.or([Query.isNull("media_type"), Query.equal("media_type", "movie")]),
+  ];
+  const isVisible = (row) => row.movie_id > 0 && (includeSeries || mediaType(row) === "movie");
+
   if (period === "all") {
     const { rows } = await db.listRows({
       ...metrics,
-      queries: [Query.orderDesc("count"), Query.limit(10)],
+      queries: [Query.greaterThan("movie_id", 0), ...mediaQueries, Query.orderDesc("count"), Query.limit(10)],
     });
-    return rows.map((row, index) => publicMovie(row, `all-${row.movie_id}-${index}`, row.count));
+    return rows.filter(isVisible).map((row, index) =>
+      publicTitle(row, `all-${mediaType(row)}-${row.movie_id}-${index}`, row.count));
   }
 
   const { rows } = await db.listRows({
     ...logs,
     queries: [
       Query.greaterThan("$createdAt", new Date(now - day).toISOString()),
+      Query.greaterThan("movie_id", 0),
+      ...mediaQueries,
       Query.orderDesc("$createdAt"),
       Query.limit(500),
     ],
   });
-  const movies = new Map();
+  const titles = new Map();
 
   for (const row of rows) {
-    const movie = movies.get(row.movie_id);
-    if (movie) {
-      movie.count += 1;
+    if (!isVisible(row)) continue;
+    const key = `${mediaType(row)}-${row.movie_id}`;
+    const title = titles.get(key);
+    if (title) {
+      title.count += 1;
     } else {
-      movies.set(row.movie_id, publicMovie(row, `daily-${row.movie_id}`, 1));
+      titles.set(key, publicTitle(row, `daily-${key}`, 1));
     }
   }
 
-  return [...movies.values()].sort((a, b) => b.count - a.count).slice(0, 10);
+  return [...titles.values()].sort((a, b) => b.count - a.count).slice(0, 10);
 }
 
-export async function saveSearch(db, { metrics, logs }, { query, eventId }, movie) {
-  const file = typeof movie.poster_path === "string" ? movie.poster_path.replace(/^\//, "") : "";
+export async function saveSearch(db, { metrics, logs }, { query, eventId }, title) {
+  const file = typeof title.poster_path === "string" ? title.poster_path.replace(/^\//, "") : "";
   const data = {
     searchTerm: query,
-    movie_id: movie.id,
+    movie_id: title.id,
+    media_type: title.media_type,
     poster_url: `${posterBase}${posterFile.test(file) ? file : "null"}`,
   };
-  const metricId = createHash("sha256").update(query).digest("hex").slice(0, 36);
+  const metricId = createHash("sha256").update(JSON.stringify([query, title.media_type, title.id])).digest("hex").slice(0, 36);
 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const existingEvent = await db.listRows({ ...logs, queries: [Query.equal("$id", eventId), Query.limit(1)] });
     if (existingEvent.rows.length) return;
 
-    const { rows: [metric] } = await db.listRows({
+    const { rows } = await db.listRows({
       ...metrics,
-      queries: [Query.equal("searchTerm", query), Query.limit(1)],
+      queries: [Query.equal("searchTerm", query), Query.limit(100)],
     });
+    const metric = rows.find((row) => row.movie_id === title.id && mediaType(row) === title.media_type);
     const transaction = await db.createTransaction({ ttl: 60 });
     const transactionId = transaction.$id;
 

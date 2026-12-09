@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from "react"
-import type { Movie, MovieDetails, Genre, ProductionCompany } from "../types"
+import type { Genre, MediaDetails, MediaIdentity, Movie, ProductionCompany } from "../types"
 import { fetchMovieDetails } from "../services/tmdb-api"
 import FavoriteButton from "./FavoriteButton"
 import CloseButton from "./CloseButton"
 import Spinner from "./Spinner"
+import VoteCount from "./VoteCount"
 
 // Hoisted Intl formatters — создаются один раз на уровне модуля
 const languageFormatter = new Intl.DisplayNames(["en"], { type: "language" });
@@ -18,7 +19,7 @@ const formatCurrency = (amount: number | undefined): string => {
   return currencyFormatter.format(amount);
 };
 
-type MovieDetailsSource = Movie | { id: number; posterUrl: string | null };
+type MovieDetailsSource = Movie | (MediaIdentity & { posterUrl: string | null });
 
 interface MovieDetailsModalProps {
   movie: MovieDetailsSource;
@@ -26,7 +27,7 @@ interface MovieDetailsModalProps {
 }
 
 interface MovieDetailsContentProps extends MovieDetailsModalProps {
-  details: MovieDetails | null;
+  details: MediaDetails | null;
   detailsLoading: boolean;
   detailsError: string | null;
 }
@@ -59,6 +60,7 @@ const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onC
   const previewPoster = "posterUrl" in movie
     ? movie.posterUrl
     : movie.poster_path && `https://image.tmdb.org/t/p/w500${movie.poster_path}`;
+  const detailsLabel = movie.mediaType === "tv" ? "TV series details" : "Movie details";
 
   // ========== ERROR / NO DATA STATE — show available preview data ==========
   if (detailsError || !details) {
@@ -75,17 +77,18 @@ const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onC
           <CloseButton onClick={onClose} />
 
           <div className="flex flex-col items-center gap-4">
-            <img src={fallbackPoster} alt={catalogMovie?.title || "Movie poster"} className="w-32 h-48 rounded-xl object-cover shadow-lg border border-white/10" />
-            <h3 className="text-white font-bold text-xl">{catalogMovie?.title ?? "Movie details"}</h3>
+            <img src={fallbackPoster} alt={catalogMovie?.title || "Poster"} className="w-32 h-48 rounded-xl object-cover shadow-lg border border-white/10" />
+            <h3 className="text-white font-bold text-xl">{catalogMovie?.title ?? detailsLabel}</h3>
             {detailsError && (
               <p className="text-red-400 text-xs bg-red-400/10 px-3 py-1 rounded-full">{detailsError}</p>
             )}
-            <p className="text-gray-100/60 text-sm">Movie details from TMDB are temporarily unavailable.</p>
+            <p className="text-gray-100/60 text-sm">{detailsLabel} from TMDB are temporarily unavailable.</p>
 
             <div className="flex flex-wrap items-center justify-center gap-3 text-sm text-gray-100 mt-1">
               <div className="flex items-center gap-1">
                 <img src={`${import.meta.env.BASE_URL}star-img.svg`} alt="Star" className="size-4" />
                 <span className="font-bold text-white">{fallbackRating}</span>
+                <VoteCount count={catalogMovie?.vote_count} />
               </div>
               <span>•</span>
               <span>{fallbackYear}</span>
@@ -105,34 +108,47 @@ const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onC
     poster_path,
     backdrop_path,
     vote_average,
+    vote_count,
     release_date,
-    runtime,
     genres,
     overview,
     tagline,
     original_language,
-    budget,
-    revenue,
+    mediaType,
     production_companies,
   } = details;
 
   const modalBgUrl = backdrop_path
     ? `https://image.tmdb.org/t/p/w1280${backdrop_path}`
     : previewPoster || (poster_path && `https://image.tmdb.org/t/p/w500${poster_path}`);
-  const favoriteMovie: Movie = catalogMovie ?? {
-    id,
-    title,
-    poster_path,
-    vote_average,
-    release_date,
-    original_language,
-    overview: overview ?? undefined,
+  const voteCount = vote_count ?? catalogMovie?.vote_count;
+  const favoriteMovie: Movie = {
+    ...(catalogMovie ?? {
+      id,
+      mediaType,
+      title,
+      poster_path,
+      vote_average,
+      release_date,
+      original_language,
+      overview: overview ?? undefined,
+    }),
+    vote_count: voteCount,
   };
 
   const year = release_date ? release_date.split("-")[0] : "N/A";
   const rating = vote_average ? vote_average.toFixed(1) : "N/A";
-  const hours = runtime ? Math.floor(runtime / 60) : 0;
-  const mins = runtime ? runtime % 60 : 0;
+  const runtime = details.mediaType === "movie" ? details.runtime : 0;
+  const metadata = details.mediaType === "tv"
+    ? [
+      { label: "Seasons", value: details.number_of_seasons },
+      { label: "Episodes", value: details.number_of_episodes },
+      { label: "Status", value: details.status || "N/A" },
+    ]
+    : [
+      { label: "Budget", value: formatCurrency(details.budget) },
+      { label: "Revenue", value: formatCurrency(details.revenue) },
+    ];
   const langName = original_language
     ? languageFormatter.of(original_language)
     : "N/A";
@@ -213,13 +229,20 @@ const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onC
               <div className="flex items-center gap-1">
                 <img src={`${import.meta.env.BASE_URL}star-img.svg`} alt="Star" className="size-4" />
                 <span className="font-bold text-white">{rating}</span>
+                <VoteCount count={voteCount} />
               </div>
               <span aria-hidden="true">•</span>
               <span>{year}</span>
+              {mediaType === "tv" && (
+                <>
+                  <span aria-hidden="true">•</span>
+                  <span>TV Series</span>
+                </>
+              )}
               {runtime > 0 && (
                 <>
                   <span aria-hidden="true">•</span>
-                  <span>{hours}h {mins}m</span>
+                  <span>{Math.floor(runtime / 60)}h {runtime % 60}m</span>
                 </>
               )}
               <span aria-hidden="true">•</span>
@@ -248,14 +271,12 @@ const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onC
 
           {/* ===== Статистика — компактные чипы поверх фона ===== */}
           <div className="relative z-10 mt-4 flex flex-wrap gap-3">
-            <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-3 py-2">
-              <p className="text-[10px] text-gray-100/60 uppercase tracking-wider">Budget</p>
-              <p className="text-white font-semibold text-xs">{formatCurrency(budget)}</p>
-            </div>
-            <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-3 py-2">
-              <p className="text-[10px] text-gray-100/60 uppercase tracking-wider">Revenue</p>
-              <p className="text-white font-semibold text-xs">{formatCurrency(revenue)}</p>
-            </div>
+            {metadata.map(({ label, value }) => (
+              <div key={label} className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-3 py-2">
+                <p className="text-[10px] text-gray-100/60 uppercase tracking-wider">{label}</p>
+                <p className="text-white font-semibold text-xs">{value}</p>
+              </div>
+            ))}
             {production_companies && production_companies.length > 0 && (
               <div className="rounded-lg bg-black/40 backdrop-blur-sm border border-white/10 px-3 py-2">
                 <p className="text-[10px] text-gray-100/60 uppercase tracking-wider">Production</p>
@@ -273,8 +294,8 @@ const MovieDetailsContent = ({ movie, details, detailsLoading, detailsError, onC
 
 const MovieDetailsModal = ({ movie, onClose }: MovieDetailsModalProps) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const [result, setResult] = useState<{ details: MovieDetails; error?: never } | { details?: never; error: string } | null>(null);
-  const movieId = movie.id;
+  const [result, setResult] = useState<{ details: MediaDetails; error?: never } | { details?: never; error: string } | null>(null);
+  const { id, mediaType = "movie" } = movie;
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -290,7 +311,7 @@ const MovieDetailsModal = ({ movie, onClose }: MovieDetailsModalProps) => {
 
   useEffect(() => {
     let active = true;
-    fetchMovieDetails(movieId).then(
+    fetchMovieDetails(id, mediaType).then(
       (details) => {
         if (active) setResult({ details });
       },
@@ -299,12 +320,12 @@ const MovieDetailsModal = ({ movie, onClose }: MovieDetailsModalProps) => {
       },
     );
     return () => { active = false; };
-  }, [movieId]);
+  }, [id, mediaType]);
 
   return (
     <dialog
       ref={dialogRef}
-      aria-label="Movie details"
+      aria-label={mediaType === "tv" ? "TV series details" : "Movie details"}
       className="fixed inset-0 m-0 size-full max-h-none max-w-none overflow-hidden bg-transparent p-0 text-inherit backdrop:bg-transparent"
       onCancel={(event) => {
         event.preventDefault();

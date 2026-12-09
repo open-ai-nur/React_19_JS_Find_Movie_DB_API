@@ -1,17 +1,69 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import MovieDetailsModal from "./MovieDetailsModal";
 import TrendingControls from "./TrendingControls";
-import type { TrendingMovie, TrendingPeriod } from "../types";
+import { getMediaKey, type TrendingTitle, type TrendingPeriod } from "../types";
 
 interface TrendingProps {
-  movies: TrendingMovie[];
+  titles: TrendingTitle[];
   error: boolean;
   period: TrendingPeriod;
   onPeriodChange: (value: TrendingPeriod) => void;
 }
 
-const Trending = ({ movies, error, period, onPeriodChange }: TrendingProps) => {
-  const [selectedMovie, setSelectedMovie] = useState<TrendingMovie | null>(null);
+const fallbackPoster = `${import.meta.env.BASE_URL}No-Poster.png`;
+
+const Trending = ({ titles, error, period, onPeriodChange }: TrendingProps) => {
+  const [selectedTitle, setSelectedTitle] = useState<TrendingTitle | null>(null);
+  const [minimumCycleWidth, setMinimumCycleWidth] = useState(0);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const list = listRef.current;
+    if (error || !viewport || !list) return;
+
+    const cards = Array.from(list.querySelectorAll("button"));
+    const measure = () => {
+      const widestCard = Math.max(...cards.map((card) => card.getBoundingClientRect().width));
+      // Separate matching cards by a full viewport plus the widest card.
+      setMinimumCycleWidth(viewport.getBoundingClientRect().width + widestCard);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    cards.forEach((card) => observer.observe(card));
+    return () => observer.disconnect();
+  }, [error, titles]);
+
+  const listStyle = { minWidth: minimumCycleWidth };
+
+  const renderTitles = (duplicate = false) => titles.map((title, index) => {
+    const rank = index + 1;
+    return (
+      <li key={title.$id}>
+        <button
+          type="button"
+          aria-label={`View details for trending ${title.media_type === "tv" ? "TV series" : "movie"} ${rank}`}
+          aria-haspopup="dialog"
+          tabIndex={duplicate ? -1 : undefined}
+          className="flex cursor-pointer items-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+          onMouseDown={duplicate ? (event) => event.preventDefault() : undefined}
+          onClick={() => setSelectedTitle(title)}
+        >
+          <span className="trending-rank" aria-hidden="true">{rank}</span>
+          <img
+            src={title.poster_url ?? fallbackPoster}
+            alt=""
+            onError={(event) => {
+              const poster = event.currentTarget;
+              if (poster.getAttribute("src") !== fallbackPoster) poster.src = fallbackPoster;
+            }}
+          />
+        </button>
+      </li>
+    );
+  });
 
   return (
     <>
@@ -22,55 +74,38 @@ const Trending = ({ movies, error, period, onPeriodChange }: TrendingProps) => {
           </p>
         </section>
       ) : (
-        <section className="trending w-full overflow-hidden mt-0">
+        <section className="trending relative z-10 w-full overflow-clip mt-0">
           <div className="wrapper !py-0">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2>Trending Movies</h2>
+              <h2>Trending Movies &amp; TV Series</h2>
               <TrendingControls period={period} onPeriodChange={onPeriodChange} />
             </div>
           </div>
 
-          {movies.length === 0 ? (
+          {titles.length === 0 ? (
             <div className="wrapper !pt-4">
               <p className="text-gray-100/60 text-sm">
                 {period === "daily"
-                  ? "No searches in the last 24 hours yet. Try searching for a movie!"
-                  : "No trending movies yet. Start searching!"}
+                  ? "No trending titles in the last 24 hours. Try searching for a movie or TV series."
+                  : "No trending titles yet. Try searching for a movie or TV series."}
               </p>
             </div>
           ) : (
-            <ul className="!overflow-visible !w-max animate-[scroll-ticker_25s_linear_infinite] has-[:focus-visible]:[animation-play-state:paused]">
-              {[...movies, ...movies].map((movie, index) => {
-                const duplicate = index >= movies.length;
-                const rank = (index % movies.length) + 1;
-
-                return (
-                  <li key={duplicate ? `dup-${movie.$id}` : movie.$id} aria-hidden={duplicate || undefined}>
-                    <button
-                      type="button"
-                      aria-label={`View details for trending movie ${rank}`}
-                      aria-haspopup="dialog"
-                      tabIndex={duplicate ? -1 : undefined}
-                      className="flex cursor-pointer items-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-                      onMouseDown={duplicate ? (event) => event.preventDefault() : undefined}
-                      onClick={() => setSelectedMovie(movie)}
-                    >
-                      <span className="trending-rank" aria-hidden="true">{rank}</span>
-                      <img src={movie.poster_url ?? `${import.meta.env.BASE_URL}No-Poster.png`} alt="" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <div ref={viewportRef} className="-mt-10 overflow-clip">
+              <div className="flex w-max animate-[scroll-ticker_25s_linear_infinite]">
+                <ul ref={listRef} style={listStyle}>{renderTitles()}</ul>
+                <ul style={listStyle} aria-hidden="true">{renderTitles(true)}</ul>
+              </div>
+            </div>
           )}
         </section>
       )}
 
-      {selectedMovie && (
+      {selectedTitle && (
         <MovieDetailsModal
-          key={selectedMovie.movie_id}
-          movie={{ id: selectedMovie.movie_id, posterUrl: selectedMovie.poster_url }}
-          onClose={() => setSelectedMovie(null)}
+          key={getMediaKey({ id: selectedTitle.movie_id, mediaType: selectedTitle.media_type })}
+          movie={{ id: selectedTitle.movie_id, mediaType: selectedTitle.media_type, posterUrl: selectedTitle.poster_url }}
+          onClose={() => setSelectedTitle(null)}
         />
       )}
     </>

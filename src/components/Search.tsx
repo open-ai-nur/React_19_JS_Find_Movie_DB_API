@@ -14,7 +14,8 @@ const Search = ({searchTerm, setSearchTerm}: SearchProps) => { // И не нуж
                         name="Search placeholder"
                         type="text" 
                         maxLength={150}
-                        placeholder='Search through thousands of movies'
+                        placeholder='Search movies and TV series'
+                        aria-label='Search movies and TV series'
                         value={searchTerm}
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => setSearchTerm(event.target.value)}/> {/* Обработчик изменения */}
             </div>

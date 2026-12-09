@@ -3,36 +3,40 @@ import Search from "../components/Search";
 import Spinner from "../components/Spinner";
 import MovieCard from "../components/MovieCard";
 import Trending from "../components/Trending";
-import { fetchMovies, SORT_OPTIONS } from "../services/tmdb-api";
+import { fetchCatalogPage, searchTitles, SORT_OPTIONS } from "../services/tmdb-api";
+import type { CatalogCursor } from "../services/catalog-pagination";
 import { useDebounce } from "react-use";
 import SortControls from "../components/SortControls";
-import { getTrendingMovies, isTrendingConfigured, recordSearch } from "../services/appwrite-api";
-import type { Movie, SortOption, TrendingMovie, TrendingPeriod } from "../types";
+import { getTrendingTitles, isTrendingConfigured, recordSearch } from "../services/appwrite-api";
+import { getMediaKey, type Movie, type SortOption, type TrendingTitle, type TrendingPeriod } from "../types";
 
 const Home = () => {
   const [debouncedSearchTerm, setDebouncedSearchTerm] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
   const [movieList, setMovieList] = useState<Movie[]>([]); // Пустой массив "поле состояния", в которое можно получить данные с API
   const [errorMessage, setErrorMessage] = useState("");
-  const [isLoading, setIsLoading] = useState(false); // "Состояние загрузки" во время получении данных с API
-  const [trendingMovies, setTrendingMovies] = useState<TrendingMovie[]>([]);
+  const [isLoading, setIsLoading] = useState(true); // "Состояние загрузки" во время получении данных с API
+  const [trendingTitles, setTrendingTitles] = useState<TrendingTitle[]>([]);
   const [trendingError, setTrendingError] = useState(false); // Флаг ошибки Appwrite
   const [trendingPeriod, setTrendingPeriod] = useState<TrendingPeriod>("all"); // Период трендов
   const [trendingRevision, setTrendingRevision] = useState(0);
   const [page, setPage] = useState(1); // Текущая страница результатов
-  const [hasMore, setHasMore] = useState(true); // Есть ли еще страницы с результатами
+  const [hasMore, setHasMore] = useState(false); // Есть ли еще страницы с результатами
   const [sortBy, setSortBy] = useState<SortOption>(SORT_OPTIONS.POPULAR); // Текущая сортировка discover
-  const observer = useRef<IntersectionObserver | null>(null); // Объект IntersectionObserver для отслеживания пересечения с последним элементом списка
+  const catalogCursor = useRef<CatalogCursor | undefined>(undefined);
+  const nextPageRef = useRef<HTMLDivElement>(null);
 
   // Хук отложенного поискового запроса на 1 сек
   // Для предотвращения перегрузки запросами апи
   // Сброс page, movieList и hasMore происходит здесь, а не в отдельном эффекте
   useDebounce(() => {
+    const nextTerm = searchTerm.trim();
+    if (nextTerm === debouncedSearchTerm) return;
     setPage(1);
-    setHasMore(true);
-    setDebouncedSearchTerm(searchTerm);
-    if (!searchTerm) return; // Не очищаем список при пустом поиске (discover mode)
-    setMovieList([]);
+    setHasMore(false);
+    setIsLoading(true);
+    setDebouncedSearchTerm(nextTerm);
+    if (nextTerm) setMovieList([]);
   }, 1000, [searchTerm]);
 
   // Сброс при смене сортировки
@@ -40,13 +44,14 @@ const Home = () => {
     if (newSort === sortBy) return;
     setSortBy(newSort);
     setPage(1);
-    setHasMore(true);
+    setHasMore(false);
+    setIsLoading(true);
   }, [sortBy]);
 
   // Переключение периода трендов
   const handleTrendingPeriodChange = useCallback((period: TrendingPeriod) => {
     if (period === trendingPeriod) return;
-    setTrendingMovies([]);
+    setTrendingTitles([]);
     setTrendingPeriod(period);
     setTrendingError(false);
   }, [trendingPeriod]);
@@ -56,23 +61,30 @@ const Home = () => {
     const fetchData = async () => {
       setIsLoading(true);
       setErrorMessage("");
-      try { 
-        const data = await fetchMovies(debouncedSearchTerm, page, sortBy);
+      try {
+        const data = debouncedSearchTerm
+          ? await searchTitles(debouncedSearchTerm, page)
+          : await fetchCatalogPage(sortBy, page === 1 ? undefined : catalogCursor.current);
         if (cancelled) return;
-        
-        if (data.results.length === 0 || page >= Math.min(data.total_pages, 500)) {
-          setHasMore(false);
+
+        if ("cursor" in data) {
+          catalogCursor.current = data.cursor;
+          setHasMore(data.hasMore);
+          setMovieList(data.results);
+          return;
         }
+
+        setHasMore(page < Math.min(data.total_pages, 500));
 
         setMovieList(prev => {
           const newList = page === 1 ? data.results : [...prev, ...data.results];
-          return [...new Map(newList.map(m => [m.id, m])).values()];
+          return [...new Map(newList.map((item) => [getMediaKey(item), item])).values()];
         });
-        
-        if (debouncedSearchTerm.trim() && page === 1 && data.results.length > 0) {
-          void recordSearch(debouncedSearchTerm, data.results[0])
-            .then((saved) => {
-              if (saved) setTrendingRevision((revision) => revision + 1);
+
+        if (page === 1) {
+          void recordSearch(debouncedSearchTerm, data.results)
+            .then((affectsTrending) => {
+              if (affectsTrending) setTrendingRevision((revision) => revision + 1);
             })
             .catch((error: unknown) => {
               console.error("Error recording search statistics", error);
@@ -80,7 +92,7 @@ const Home = () => {
         }
       } catch (error) {
         if (cancelled) return;
-        setErrorMessage((error as Error).message || "Error fetching movies");
+        setErrorMessage(error instanceof Error ? error.message : "Error loading titles");
         if (page === 1) setMovieList([]);
       } finally {
         if (!cancelled) setIsLoading(false);
@@ -90,27 +102,26 @@ const Home = () => {
     fetchData();
     return () => { cancelled = true; };
   }, [debouncedSearchTerm, page, sortBy]);
-  
-  // Использован IntersectionObserver с помощью хука useCallback (lastMovieElementRef), 
-  // который отслеживает, доскроллил ли пользователь до последнего элемента в списке.
-  const lastMovieElementRef = useCallback((node: HTMLDivElement | null) => { 
-    if (isLoading) return;
-    if (observer.current) observer.current.disconnect();
-    
-    observer.current = new IntersectionObserver(entries => {
-      if (entries[0].isIntersecting && hasMore) {
-        setPage(prevPage => prevPage + 1);
-      }
+
+  useEffect(() => {
+    const target = nextPageRef.current;
+    if (!target || isLoading || !hasMore || errorMessage) return;
+
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return;
+      observer.disconnect();
+      setIsLoading(true);
+      setPage((current) => current + 1);
     });
-    
-    if (node) observer.current.observe(node);
-  }, [isLoading, hasMore]);
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [isLoading, hasMore, errorMessage]);
 
   useEffect(() => {
     let cancelled = false;
-    void getTrendingMovies(trendingPeriod).then((movies) => {
+    void getTrendingTitles(trendingPeriod).then((titles) => {
       if (cancelled) return;
-      setTrendingMovies(movies);
+      setTrendingTitles(titles);
       setTrendingError(false);
     }).catch((error: unknown) => {
       if (cancelled) return;
@@ -136,7 +147,7 @@ const Home = () => {
 
       {isTrendingConfigured && (
         <Trending
-          movies={trendingMovies}
+          titles={trendingTitles}
           error={trendingError}
           period={trendingPeriod}
           onPeriodChange={handleTrendingPeriodChange}
@@ -147,7 +158,7 @@ const Home = () => {
         <section className="all-movies">
           <Search searchTerm={searchTerm} setSearchTerm={setSearchTerm} />
           <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-            <h2 className="!mb-0">All Movies</h2>
+            <h2 className="!mb-0">{debouncedSearchTerm ? "Search Results" : "Movies & TV Series"}</h2>
             <SortControls
               sortBy={sortBy}
               onSortChange={handleSortChange}
@@ -155,21 +166,17 @@ const Home = () => {
             />
           </div>
           {errorMessage && <p className="text-red-500">{errorMessage}</p>}
-          
+          {!isLoading && !hasMore && !errorMessage && movieList.length === 0 && (
+            <p className="text-gray-100">No movies or TV series found.</p>
+          )}
+
           <ul className={isLoading ? "opacity-50 pointer-events-none transition-opacity duration-300" : "transition-opacity duration-300"}>
-            {movieList.map((movie, index) => {
-              if (movieList.length === index + 1) {
-                return (
-                  <div ref={lastMovieElementRef} key={movie.id}>
-                    <MovieCard movie={movie} />
-                  </div>
-                );
-              } else {
-                return <MovieCard key={movie.id} movie={movie} />;
-              }
-            })}
+            {movieList.map((movie) => <MovieCard key={getMediaKey(movie)} movie={movie} />)}
           </ul>
 
+          {hasMore && !isLoading && !errorMessage && (
+            <div className="h-px" ref={nextPageRef} aria-hidden="true" />
+          )}
           {isLoading && (
             <div className="mt-8 flex justify-center">
               <Spinner />
